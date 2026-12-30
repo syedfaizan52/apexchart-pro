@@ -1,0 +1,33 @@
+{
+  "name": "apexchart-pro",
+  "version": "1.0.0",
+  "description": "Production-ready free Crypto Charting, Bar Replay & Paper Trading Terminal",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:win": "electron-builder --win --x64"
+  },
+  "build": {
+    "appId": "com.hackerdevop.apexchartpro",
+    "productName": "ApexChart Pro",
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": ["nsis", "portable"]
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "renderer/**/*",
+      "package.json"
+    ]
+  },
+  "dependencies": {
+    "klinecharts": "^10.0.3"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^25.1.8"
+  }
+}
