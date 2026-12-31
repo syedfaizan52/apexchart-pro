@@ -295,6 +295,7 @@
               <button class="bn-dock-tab" data-dtab="posHistory">Position History (<span id="posHistCount">0</span>)</button>
             </div>
             <div style="display:flex;gap:6px;align-items:center;">
+              <button id="exportCsvBtn" class="btn-tiny" style="color:#00e5ff;border-color:#00e5ff;">Export CSV</button>
               <button id="clearHistoryBtn" class="btn-tiny">Clear History</button>
               <button id="toggleDockBtn" class="btn-tiny">▴ Expand</button>
             </div>
@@ -505,6 +506,7 @@
             <label class="toggle-row"><input type="checkbox" id="togHtf" checked /> <span>HTF Trend Strip (15m/1h/4h)</span></label>
             <label class="toggle-row"><input type="checkbox" id="togPdh" checked /> <span>PDH / PDL Key Levels</span></label>
             <label class="toggle-row"><input type="checkbox" id="togLiq" checked /> <span>Auto Liquidity Lines (BSL/SSL)</span></label>
+            <label class="toggle-row"><input type="checkbox" id="togVolProfile" checked /> <span>Session Volume Profile (HVN/POC)</span></label>
             <label class="toggle-row"><input type="checkbox" id="togTradeLines" checked /> <span>On-Chart Entry / TP / SL Lines</span></label>
             <label class="toggle-row"><input type="checkbox" id="togAbsorb" checked /> <span>Absorption (ABS↑ / ABS↓)</span></label>
             <label class="toggle-row"><input type="checkbox" id="togStacked" checked /> <span>3+ Stacked Imbalances</span></label>
@@ -548,6 +550,10 @@
             <p><strong>Ctrl+1:</strong> Scanner (4-chart grid, full screen)</p>
             <p><strong>Ctrl+2:</strong> Execution (1 chart + Order Flow + Trade)</p>
             <p><strong>Ctrl+3:</strong> Journal (Full-screen Positions &amp; Stats)</p>
+          </div>
+          <div class="guide-card">
+            <div class="guide-title">Session Volume Profile (sPOC)</div>
+            <p>Horizontal bars on the right edge show where the most volume traded over the last 200 bars. The cyan <strong>sPOC</strong> bar acts as a price magnet and key S/R shelf.</p>
           </div>
           <div class="guide-card">
             <div class="guide-title">L / S Position Boxes</div>

@@ -47,6 +47,7 @@
       htf: true,
       pdh: true,
       liq: true,
+      volProfile: true,
       tradeLines: true,
       absorb: true,
       stacked: true,
@@ -75,6 +76,7 @@
       pdl: null,
       pdhOverlayId: null,
       pdlOverlayId: null,
+      vpOverlayId: null,
       liqOverlayIds: [],
       tradeOverlayIds: [],
       flow: createEmptyFlow(sym)
@@ -223,6 +225,107 @@
     klinecharts.registerOverlay(buildPositionTemplate('shortPosition', false));
   }
 
+  // --- Custom Session Volume Profile Overlay (HVN / LVN + Session POC) ---
+  function registerVolumeProfileOverlay() {
+    if (!window.klinecharts || !klinecharts.registerOverlay) return;
+
+    klinecharts.registerOverlay({
+      name: 'sessionVolumeProfile',
+      totalStep: 2,
+      lock: true,
+      needDefaultPointFigure: false,
+      needDefaultXAxisFigure: false,
+      needDefaultYAxisFigure: false,
+      createPointFigures: ({ bounding, yAxis, overlay }) => {
+        const data = overlay.extendData;
+        if (!data || !Array.isArray(data.bins) || data.bins.length === 0 || !yAxis) return [];
+
+        const figures = [];
+        const maxBarWidth = Math.min(110, bounding.width * 0.16);
+        const rightEdge = bounding.width;
+
+        data.bins.forEach((bin) => {
+          const yTop = yAxis.convertToPixel(bin.high);
+          const yBot = yAxis.convertToPixel(bin.low);
+          const height = Math.max(2, Math.abs(yBot - yTop) - 1);
+          const y = Math.min(yTop, yBot);
+          const width = Math.max(2, (bin.vol / data.maxVol) * maxBarWidth);
+
+          figures.push({
+            type: 'rect',
+            ignoreEvent: true,
+            attrs: { x: rightEdge - width, y, width, height },
+            styles: {
+              style: 'fill',
+              color: bin.isPoc
+                ? 'rgba(0, 229, 255, 0.55)'
+                : (bin.vol / data.maxVol >= 0.6
+                    ? 'rgba(148, 163, 184, 0.34)'
+                    : 'rgba(148, 163, 184, 0.14)')
+            }
+          });
+        });
+
+        if (data.pocPrice) {
+          const yPoc = yAxis.convertToPixel(data.pocPrice);
+          figures.push({
+            type: 'text',
+            ignoreEvent: true,
+            attrs: { x: rightEdge - maxBarWidth - 4, y: yPoc + 4, text: `sPOC ${formatPrice(data.pocPrice)}`, align: 'right' },
+            styles: { color: '#00e5ff', size: 10, weight: 'bold' }
+          });
+        }
+        return figures;
+      }
+    });
+  }
+
+  function drawVolumeProfile(pane) {
+    if (!pane.chart) return;
+    if (pane.vpOverlayId) {
+      try { pane.chart.removeOverlay({ id: pane.vpOverlayId }); } catch (_) {}
+      pane.vpOverlayId = null;
+    }
+    if (!state.toggles.volProfile || !pane.bars || pane.bars.length < 20) return;
+
+    const slice = pane.bars.slice(-200);
+    const minP = Math.min(...slice.map((b) => b.low));
+    const maxP = Math.max(...slice.map((b) => b.high));
+    if (maxP <= minP) return;
+
+    const rows = 24;
+    const step = (maxP - minP) / rows;
+    const bins = Array.from({ length: rows }, (_, i) => ({
+      low: minP + i * step,
+      high: minP + (i + 1) * step,
+      vol: 0,
+      isPoc: false
+    }));
+
+    slice.forEach((b) => {
+      const typical = (b.high + b.low + b.close) / 3;
+      const idx = Math.min(rows - 1, Math.max(0, Math.floor((typical - minP) / step)));
+      bins[idx].vol += b.volume || 0;
+    });
+
+    let maxVol = 0.0001;
+    let pocIdx = 0;
+    bins.forEach((bin, i) => {
+      if (bin.vol > maxVol) { maxVol = bin.vol; pocIdx = i; }
+    });
+    bins[pocIdx].isPoc = true;
+    const pocPrice = (bins[pocIdx].low + bins[pocIdx].high) / 2;
+
+    const lastBar = slice[slice.length - 1];
+    pane.vpOverlayId = pane.chart.createOverlay({
+      name: 'sessionVolumeProfile',
+      id: `vp-${pane.id}`,
+      lock: true,
+      points: [{ timestamp: lastBar.timestamp, value: pocPrice }],
+      extendData: { bins, maxVol, pocPrice }
+    });
+  }
+
   // --- Absorption & CVD Divergence Detectors ---
   function detectAbsorption(bar, delta, buyVol, sellVol) {
     if (!state.toggles.absorb || !bar) return null;
@@ -284,7 +387,7 @@
     });
   }
 
-  // --- PDH/PDL, BSL/SSL Liquidity Lines & On-Chart Entry/TP/SL Lines ---
+  // --- PDH/PDL, BSL/SSL Liquidity Lines, Volume Profile & Trade Lines ---
   function clearKeyLevelOverlays(pane) {
     if (!pane.chart) return;
     if (pane.pdhOverlayId) { try { pane.chart.removeOverlay({ id: pane.pdhOverlayId }); } catch (_) {} pane.pdhOverlayId = null; }
@@ -379,6 +482,7 @@
     }
     drawLiquidityLines(pane);
     drawTradeLines(pane);
+    drawVolumeProfile(pane);
   }
 
   function updateSweepBadge(pane) {
@@ -658,6 +762,7 @@
     document.getElementById('togHtf').checked = state.toggles.htf;
     document.getElementById('togPdh').checked = state.toggles.pdh;
     document.getElementById('togLiq').checked = state.toggles.liq;
+    document.getElementById('togVolProfile').checked = state.toggles.volProfile;
     document.getElementById('togTradeLines').checked = state.toggles.tradeLines;
     document.getElementById('togAbsorb').checked = state.toggles.absorb;
     document.getElementById('togStacked').checked = state.toggles.stacked;
@@ -869,7 +974,16 @@
         const roe = p.margin > 0 ? (pnl / p.margin) * 100 : 0;
         totalUnrealized += pnl;
         const tr = document.createElement('tr');
-        tr.innerHTML = `<td><strong>${p.symbol}</strong></td><td><span class="${p.side === 'LONG' ? 'pos-long' : 'pos-short'}">${p.side}</span><span class="bn-badge-lev">${p.leverage || 1}×</span></td><td>$${(p.margin * (p.leverage || 1)).toFixed(2)}</td><td>$${p.margin.toFixed(2)}</td><td>${formatPrice(p.entry)}</td><td>${formatPrice(mark)}</td><td class="bn-liq">${p.liqPrice ? formatPrice(p.liqPrice) : '--'}</td><td>${p.tp ? formatPrice(p.tp) : '--'} / ${p.sl ? formatPrice(p.sl) : '--'}</td><td class="${pnl >= 0 ? 'pos-long' : 'pos-short'}">${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)} (${roe >= 0 ? '+' : ''}${roe.toFixed(1)}%)</td><td><button class="bn-btn-sm btn-half">50%</button><button class="bn-btn-sm bn-btn-danger btn-full">Close</button></td>`;
+        tr.innerHTML = `<td><strong>${p.symbol}</strong></td><td><span class="${p.side === 'LONG' ? 'pos-long' : 'pos-short'}">${p.side}</span><span class="bn-badge-lev">${p.leverage || 1}×</span></td><td>$${(p.margin * (p.leverage || 1)).toFixed(2)}</td><td>$${p.margin.toFixed(2)}</td><td>${formatPrice(p.entry)}</td><td>${formatPrice(mark)}</td><td class="bn-liq">${p.liqPrice ? formatPrice(p.liqPrice) : '--'}</td><td>${p.tp ? formatPrice(p.tp) : '--'} / ${p.sl ? formatPrice(p.sl) : '--'}</td><td class="${pnl >= 0 ? 'pos-long' : 'pos-short'}">${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)} (${roe >= 0 ? '+' : ''}${roe.toFixed(1)}%)</td><td><button class="bn-btn-sm btn-tpsl">TP/SL</button><button class="bn-btn-sm btn-half">50%</button><button class="bn-btn-sm bn-btn-danger btn-full">Close</button></td>`;
+        tr.querySelector('.btn-tpsl').onclick = () => {
+          const newTp = prompt(`New Take Profit for ${p.symbol} (leave blank to clear):`, p.tp ?? '');
+          if (newTp === null) return;
+          const newSl = prompt(`New Stop Loss for ${p.symbol} (leave blank to clear):`, p.sl ?? '');
+          if (newSl === null) return;
+          p.tp = newTp.trim() === '' ? null : Number(newTp);
+          p.sl = newSl.trim() === '' ? null : Number(newSl);
+          renderDock(); refreshAllTradeLines(); persistState();
+        };
         tr.querySelector('.btn-half').onclick = () => closePosition(p.id, mark, 'Manual', 0.5);
         tr.querySelector('.btn-full').onclick = () => closePosition(p.id, mark, 'Manual', 1);
         posTbody.appendChild(tr);
@@ -934,7 +1048,7 @@
     };
     document.getElementById('toggleFpBtn').onclick = () => { document.getElementById('footprintDock').classList.toggle('hidden'); state.panes.forEach((p) => p.chart && p.chart.resize()); };
 
-    // Bottom Dock Tabs & Collapse
+    // Bottom Dock Tabs, CSV Export & Collapse
     document.querySelectorAll('.bn-dock-tab').forEach((tab) => {
       tab.onclick = () => {
         document.querySelectorAll('.bn-dock-tab').forEach((t) => t.classList.remove('active'));
@@ -954,6 +1068,29 @@
       const collapsed = dock.classList.toggle('collapsed');
       e.target.textContent = collapsed ? '▴ Expand' : '▾ Collapse';
       setTimeout(() => state.panes.forEach((p) => p.chart && p.chart.resize()), 50);
+    };
+    document.getElementById('exportCsvBtn').onclick = () => {
+      if (state.history.length === 0) return;
+      const headers = ['Time', 'Symbol', 'Side', 'Leverage', 'Entry', 'Exit', 'Margin', 'RealizedPnL', 'Reason'];
+      const rows = state.history.map((h) => [
+        h.time || '',
+        h.symbol,
+        h.side,
+        h.lev || 1,
+        h.entry,
+        h.exit,
+        Number(h.margin || 0).toFixed(2),
+        Number(h.pnl || 0).toFixed(2),
+        h.reason || ''
+      ]);
+      const csv = [headers.join(','), ...rows.map((r) => r.map((v) => `"${v}"`).join(','))].join('\n');
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `apexchart_pro_journal_${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
     };
     document.getElementById('clearHistoryBtn').onclick = () => { state.history = []; state.orderHistory = []; renderDock(); persistState(); };
 
@@ -997,12 +1134,22 @@
     document.getElementById('fpTickMode').onchange = (e) => { state.tickMode = e.target.value; state.panes.forEach((p) => p.flow.buckets = {}); renderActiveOrderFlow(); };
     document.getElementById('tapeMinUsd').onchange = (e) => { state.tapeMinUsd = Number(e.target.value); renderActiveOrderFlow(); };
 
-    const toggleMap = { togHtf: 'htf', togPdh: 'pdh', togLiq: 'liq', togTradeLines: 'tradeLines', togAbsorb: 'absorb', togStacked: 'stacked', togCvdDiv: 'cvdDiv', togTape: 'tape' };
+    const toggleMap = {
+      togHtf: 'htf',
+      togPdh: 'pdh',
+      togLiq: 'liq',
+      togVolProfile: 'volProfile',
+      togTradeLines: 'tradeLines',
+      togAbsorb: 'absorb',
+      togStacked: 'stacked',
+      togCvdDiv: 'cvdDiv',
+      togTape: 'tape'
+    };
     Object.entries(toggleMap).forEach(([id, key]) => {
       document.getElementById(id).onchange = (e) => {
         state.toggles[key] = e.target.checked; persistState();
         if (key === 'htf') refreshHtfTrends(state.panes[state.activePane].symbol);
-        if (key === 'pdh' || key === 'liq' || key === 'tradeLines') state.panes.forEach((p) => { drawKeyLevelOverlays(p); updateSweepBadge(p); });
+        if (key === 'pdh' || key === 'liq' || key === 'volProfile' || key === 'tradeLines') state.panes.forEach((p) => { drawKeyLevelOverlays(p); updateSweepBadge(p); });
         renderActiveOrderFlow();
       };
     });
@@ -1062,6 +1209,7 @@
   async function boot() {
     await loadPersistentState();
     registerPositionOverlays();
+    registerVolumeProfileOverlay();
     initChart(state.panes[0]);
     bindEvents();
     renderDock();

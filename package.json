@@ -1,6 +1,6 @@
 {
   "name": "apexchart-pro",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "Production-ready free Crypto Charting, Bar Replay & Paper Trading Terminal",
   "main": "main.js",
   "scripts": {
@@ -14,7 +14,12 @@
       "output": "dist"
     },
     "win": {
-      "target": ["nsis", "portable"]
+      "target": ["nsis", "portable"],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
     },
     "files": [
       "main.js",
