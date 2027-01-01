@@ -30,6 +30,7 @@
       history: [],
       buckets: {},
       tape: [],
+      lastPocPrice: null,
       lastAbsorbAlertTs: 0,
       lastCvdDiv: null
     };
@@ -43,7 +44,9 @@
     tickMode: 'auto',
     tapeMinUsd: 20000,
     renderScheduled: false,
+    htfDirections: { '15m': 'flat', '1h': 'flat', '4h': 'flat' },
     toggles: {
+      coach: true,
       htf: true,
       pdh: true,
       liq: true,
@@ -74,6 +77,7 @@
       lastDivStamp: 0,
       pdh: null,
       pdl: null,
+      sPoc: null,
       pdhOverlayId: null,
       pdlOverlayId: null,
       vpOverlayId: null,
@@ -116,6 +120,7 @@
       if (pane.bars.length === 0) loadPaneData(pane);
       renderActiveOrderFlow();
       updateTradePreview();
+      updateSignalCoach();
     } else if (mode === 'journal') {
       renderDock();
     }
@@ -286,12 +291,12 @@
       try { pane.chart.removeOverlay({ id: pane.vpOverlayId }); } catch (_) {}
       pane.vpOverlayId = null;
     }
-    if (!state.toggles.volProfile || !pane.bars || pane.bars.length < 20) return;
+    if (!pane.bars || pane.bars.length < 20) { pane.sPoc = null; return; }
 
     const slice = pane.bars.slice(-200);
     const minP = Math.min(...slice.map((b) => b.low));
     const maxP = Math.max(...slice.map((b) => b.high));
-    if (maxP <= minP) return;
+    if (maxP <= minP) { pane.sPoc = null; return; }
 
     const rows = 24;
     const step = (maxP - minP) / rows;
@@ -315,6 +320,9 @@
     });
     bins[pocIdx].isPoc = true;
     const pocPrice = (bins[pocIdx].low + bins[pocIdx].high) / 2;
+    pane.sPoc = pocPrice;
+
+    if (!state.toggles.volProfile) return;
 
     const lastBar = slice[slice.length - 1];
     pane.vpOverlayId = pane.chart.createOverlay({
@@ -359,6 +367,183 @@
     return null;
   }
 
+  // --- Live Signal Coach / Confluence Engine ---
+  function setCoachPill(id, label, cls) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = label;
+    el.className = `c-pill ${cls || ''}`;
+  }
+
+  function updateSignalCoach() {
+    const strip = document.getElementById('coachStrip');
+    if (!strip) return;
+    strip.classList.toggle('hidden', !state.toggles.coach);
+    if (!state.toggles.coach || state.mode !== 'execution') return;
+
+    const pane = state.panes[state.activePane];
+    const badgeEl = document.getElementById('coachBadge');
+    const scoreEl = document.getElementById('coachScore');
+    const actionEl = document.getElementById('coachAction');
+
+    if (!pane || !pane.bars || pane.bars.length < 25 || !pane.lastPrice) {
+      badgeEl.textContent = 'ANALYZING';
+      badgeEl.className = 'coach-badge neutral';
+      scoreEl.textContent = '0 / 100';
+      actionEl.textContent = 'Waiting for enough live candles...';
+      return;
+    }
+
+    const price = pane.lastPrice;
+    const f = pane.flow;
+    const latestBar = pane.bars[pane.bars.length - 1];
+    let score = 0;
+
+    // 1. HTF Alignment (-25 to +25)
+    const dirs = Object.values(state.htfDirections);
+    const upCount = dirs.filter((d) => d === 'up').length;
+    const dnCount = dirs.filter((d) => d === 'down').length;
+    let htfCls = '';
+    if (upCount === 3) { score += 25; htfCls = 'bull'; setCoachPill('cp-htf', 'HTF↑', 'bull'); }
+    else if (dnCount === 3) { score -= 25; htfCls = 'bear'; setCoachPill('cp-htf', 'HTF↓', 'bear'); }
+    else if (upCount > dnCount) { score += 10; setCoachPill('cp-htf', 'HTF~↑', 'bull'); }
+    else if (dnCount > upCount) { score -= 10; setCoachPill('cp-htf', 'HTF~↓', 'bear'); }
+    else { setCoachPill('cp-htf', 'HTF–', ''); }
+
+    // 2. Price vs PDH / PDL (-15 to +15)
+    if (pane.pdh && pane.pdl) {
+      if (price > pane.pdh) { score += 15; setCoachPill('cp-pdh', '>PDH', 'bull'); }
+      else if (price < pane.pdl) { score -= 15; setCoachPill('cp-pdh', '<PDL', 'bear'); }
+      else { setCoachPill('cp-pdh', 'IN-RNG', ''); }
+    } else {
+      setCoachPill('cp-pdh', 'PDH–', '');
+    }
+
+    // 3. Price vs Footprint POC & Session POC (-20 to +20)
+    const poc = f.lastPocPrice;
+    const sPoc = pane.sPoc;
+    let pocPts = 0;
+    if (poc) pocPts += price >= poc ? 10 : -10;
+    if (sPoc) pocPts += price >= sPoc ? 10 : -10;
+    score += pocPts;
+    if (pocPts >= 10) setCoachPill('cp-poc', 'POC↑', 'bull');
+    else if (pocPts <= -10) setCoachPill('cp-poc', 'POC↓', 'bear');
+    else setCoachPill('cp-poc', 'POC–', '');
+
+    // 4. Live CVD / Delta Slope (-20 to +20)
+    const totalBarVol = f.buyVol + f.sellVol;
+    const deltaRatio = totalBarVol > 0 ? f.candleDelta / totalBarVol : 0;
+    const cvdRising = f.cvdSeries.length >= 6 && f.cvdSeries[f.cvdSeries.length - 1] > f.cvdSeries[f.cvdSeries.length - 6];
+    const cvdFalling = f.cvdSeries.length >= 6 && f.cvdSeries[f.cvdSeries.length - 1] < f.cvdSeries[f.cvdSeries.length - 6];
+    if (deltaRatio > 0.08 && cvdRising) { score += 20; setCoachPill('cp-cvd', 'CVD↑', 'bull'); }
+    else if (deltaRatio < -0.08 && cvdFalling) { score -= 20; setCoachPill('cp-cvd', 'CVD↓', 'bear'); }
+    else if (deltaRatio > 0.08) { score += 10; setCoachPill('cp-cvd', 'Δ+', 'bull'); }
+    else if (deltaRatio < -0.08) { score -= 10; setCoachPill('cp-cvd', 'Δ-', 'bear'); }
+    else { setCoachPill('cp-cvd', 'CVD–', ''); }
+
+    // 5. Whale Tape Scoring (last 2 minutes, -15 to +15)
+    const now = Date.now();
+    const recentTape = f.tape.filter((t) => now - t.ts <= 120000);
+    let tapeBuyUsd = 0, tapeSellUsd = 0;
+    recentTape.forEach((t) => { if (t.isSell) tapeSellUsd += t.usd; else tapeBuyUsd += t.usd; });
+    const tapeTotalUsd = tapeBuyUsd + tapeSellUsd;
+    let tapeTrap = false;
+    let tapeNote = '';
+    if (tapeTotalUsd > 0) {
+      const buyShare = tapeBuyUsd / tapeTotalUsd;
+      const barMove = latestBar.close - latestBar.open;
+      if (buyShare >= 0.65) {
+        if (barMove <= 0 && totalBarVol > 0) {
+          tapeTrap = true;
+          tapeNote = `Whale buys (${formatUsd(tapeBuyUsd)}) absorbed — trap risk`;
+          setCoachPill('cp-tape', 'TAPE TRAP', 'warn');
+        } else {
+          score += 15;
+          tapeNote = `Whales buying ${formatUsd(tapeBuyUsd)} vs ${formatUsd(tapeSellUsd)}`;
+          setCoachPill('cp-tape', 'TAPE↑', 'bull');
+        }
+      } else if (buyShare <= 0.35) {
+        if (barMove >= 0 && totalBarVol > 0) {
+          tapeTrap = true;
+          tapeNote = `Whale sells (${formatUsd(tapeSellUsd)}) absorbed — bounce risk`;
+          setCoachPill('cp-tape', 'TAPE TRAP', 'warn');
+        } else {
+          score -= 15;
+          tapeNote = `Whales selling ${formatUsd(tapeSellUsd)} vs ${formatUsd(tapeBuyUsd)}`;
+          setCoachPill('cp-tape', 'TAPE↓', 'bear');
+        }
+      } else {
+        setCoachPill('cp-tape', 'TAPE~', '');
+      }
+    } else {
+      setCoachPill('cp-tape', 'TAPE–', '');
+    }
+
+    // 6. Absorption & CVD Divergence (-20 to +20)
+    const abs = detectAbsorption(latestBar, f.candleDelta, f.buyVol, f.sellVol);
+    const cvdDiv = detectCvdDivergence(pane);
+    let trapReason = '';
+    if (abs === 'bear' || cvdDiv === 'bear') {
+      score -= 20;
+      trapReason = abs === 'bear' ? `Buyers trapped (ABS↓) near ${formatPrice(latestBar.high)}` : 'Bearish CVD Divergence';
+    } else if (abs === 'bull' || cvdDiv === 'bull') {
+      score += 20;
+      trapReason = abs === 'bull' ? `Sellers trapped (ABS↑) near ${formatPrice(latestBar.low)}` : 'Bullish CVD Divergence';
+    }
+
+    // 7. Sideways / Chop Detector (last 20 candles)
+    const last20 = pane.bars.slice(-20);
+    const hi20 = Math.max(...last20.map((b) => b.high));
+    const lo20 = Math.min(...last20.map((b) => b.low));
+    const rangePct = ((hi20 - lo20) / price) * 100;
+    const closes = pane.bars.slice(-50).map((b) => b.close);
+    const ema9 = calcEma(closes, 9);
+    const ema21 = calcEma(closes, 21);
+    const emaGapPct = (ema9 && ema21) ? (Math.abs(ema9 - ema21) / ema21) * 100 : 1;
+
+    let pocCrosses = 0;
+    if (sPoc) {
+      for (let i = 1; i < last20.length; i++) {
+        const prevAbove = last20[i - 1].close >= sPoc;
+        const currAbove = last20[i].close >= sPoc;
+        if (prevAbove !== currAbove) pocCrosses++;
+      }
+    }
+    const isChop = ((rangePct < 0.60 ? 1 : 0) + (emaGapPct < 0.08 ? 1 : 0) + (pocCrosses >= 4 ? 1 : 0)) >= 2;
+    setCoachPill('cp-rng', isChop ? `CHOP ${rangePct.toFixed(2)}%` : `RNG ${rangePct.toFixed(2)}%`, isChop ? 'warn' : '');
+
+    // Clamp score to -100..+100
+    score = Math.max(-100, Math.min(100, Math.round(score)));
+    scoreEl.textContent = `${score > 0 ? '+' : ''}${score} / 100`;
+
+    // Final Verdict & Pullback Entry Suggestion
+    if (isChop) {
+      badgeEl.textContent = 'NO TRADE · CHOP';
+      badgeEl.className = 'coach-badge chop';
+      actionEl.innerHTML = `Sideways range (<strong>${rangePct.toFixed(2)}%</strong>) around sPOC ${sPoc ? formatPrice(sPoc) : '--'} — wait for breakout + retest.`;
+    } else if (tapeTrap || (abs === 'bear' && htfCls === 'bull') || (abs === 'bull' && htfCls === 'bear')) {
+      badgeEl.textContent = 'WAIT · TRAP';
+      badgeEl.className = 'coach-badge trap';
+      const why = trapReason || tapeNote || 'Conflicting order flow';
+      const pullback = (abs === 'bear' && pane.pdh) ? ` Watch pullback near <strong>${formatPrice(pane.pdh)}</strong>.` : (poc ? ` Watch POC <strong>${formatPrice(poc)}</strong>.` : '');
+      actionEl.innerHTML = `${why}.${pullback}`;
+    } else if (score >= 40) {
+      badgeEl.textContent = 'WATCH LONG';
+      badgeEl.className = 'coach-badge long';
+      const target = [pane.pdh, sPoc, poc].filter((v) => v && v <= price * 1.002).sort((a, b) => b - a)[0] || poc || price;
+      actionEl.innerHTML = `Retest entry: <strong>${formatPrice(target)}</strong> · ${tapeNote || trapReason || 'Bullish confluence aligned'}`;
+    } else if (score <= -40) {
+      badgeEl.textContent = 'WATCH SHORT';
+      badgeEl.className = 'coach-badge short';
+      const target = [pane.pdl, sPoc, poc].filter((v) => v && v >= price * 0.998).sort((a, b) => a - b)[0] || poc || price;
+      actionEl.innerHTML = `Retest entry: <strong>${formatPrice(target)}</strong> · ${tapeNote || trapReason || 'Bearish confluence aligned'}`;
+    } else {
+      badgeEl.textContent = 'WAIT · MIXED';
+      badgeEl.className = 'coach-badge neutral';
+      actionEl.innerHTML = `${trapReason || tapeNote || 'No strong edge yet'} — wait for price to reclaim/lose <strong>${sPoc ? formatPrice(sPoc) : (poc ? formatPrice(poc) : formatPrice(price))}</strong>.`;
+    }
+  }
+
   // --- Per-Pane Badges & Timers ---
   function updateCountdownTimer() {
     const activePane = state.panes[state.activePane];
@@ -385,6 +570,7 @@
         badgeEl.textContent = `${pane.symbol} ${mktTag} · ${pane.interval} · ${rem} · Δ ${deltaStr}${absTag}`;
       }
     });
+    updateSignalCoach();
   }
 
   // --- PDH/PDL, BSL/SSL Liquidity Lines, Volume Profile & Trade Lines ---
@@ -505,7 +691,7 @@
       const res = await fetch(`${getRestBase()}/klines?symbol=${pane.symbol}&interval=1d&limit=2`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const raw = await res.json();
-      if (raw.length >= 2) { pane.pdh = Number(raw[0][2]); pane.pdl = Number(raw[0][3]); drawKeyLevelOverlays(pane); updateSweepBadge(pane); }
+      if (raw.length >= 2) { pane.pdh = Number(raw[0][2]); pane.pdl = Number(raw[0][3]); drawKeyLevelOverlays(pane); updateSweepBadge(pane); updateSignalCoach(); }
     } catch (err) { console.error(`PDH/PDL failed for ${pane.symbol}:`, err); }
   }
 
@@ -538,6 +724,7 @@
           else if (diffPct < -0.05) { dir = 'down'; label = 'DOWN ↓'; }
         }
         results[tf] = dir;
+        state.htfDirections[tf] = dir;
         const el = document.getElementById(`htf-${tf}`);
         if (el) { el.textContent = `${tf}: ${label}`; el.className = `htf-pill ${dir}`; }
       } catch (err) { console.error(`HTF ${tf} failed:`, err); }
@@ -549,6 +736,7 @@
       else if (vals.filter((v) => v === 'down').length === 3) noteEl.textContent = 'All HTF BEARISH — avoid counter-trend longs';
       else noteEl.textContent = 'Mixed HTF — watch for fakeouts at PDH/PDL';
     }
+    updateSignalCoach();
   }
 
   // --- Klines & Historical Delta ---
@@ -678,7 +866,7 @@
 
     const box = document.getElementById('footprintBox'), fpPocEl = document.getElementById('fpPoc'), stackEl = document.getElementById('fpStackBadge');
     const prices = Object.keys(f.buckets).map(Number).sort((a, b) => b - a).slice(0, 40);
-    if (prices.length === 0) { fpPocEl.textContent = '--'; stackEl.className = 'stack-pill hidden'; box.innerHTML = `<div class="fp-empty">Waiting for live aggTrade ticks...</div>`; }
+    if (prices.length === 0) { fpPocEl.textContent = '--'; f.lastPocPrice = null; stackEl.className = 'stack-pill hidden'; box.innerHTML = `<div class="fp-empty">Waiting for live aggTrade ticks...</div>`; }
     else {
       let maxSideVol = 0.0001, pocPrice = prices[0], pocTotal = -1;
       const rows = prices.map((p, idx) => {
@@ -689,6 +877,7 @@
         const aboveAsk = prices[idx - 1] !== undefined ? f.buckets[prices[idx - 1]].ask : 0;
         return { p, bid, ask, buyImb: ask > 0 && (belowBid === 0 ? ask >= 0.05 : ask >= belowBid * 3), sellImb: bid > 0 && (aboveAsk === 0 ? bid >= 0.05 : bid >= aboveAsk * 3), stackedBuy: false, stackedSell: false };
       });
+      f.lastPocPrice = pocPrice;
       let buyRun = 0, sellRun = 0, hasSB = false, hasSS = false;
       if (state.toggles.stacked) {
         rows.forEach((r, idx) => {
@@ -711,6 +900,8 @@
       else if (f.tape.length === 0) tapeBox.innerHTML = `<div class="fp-empty">No prints ≥ ${formatUsd(state.tapeMinUsd)} yet...</div>`;
       else tapeBox.innerHTML = f.tape.map((t) => `<div class="tape-row ${t.isSell ? 'sell' : 'buy'}"><span>${formatTapeTime(t.ts)}</span><span>${formatPrice(t.price)}</span><span>${formatUsd(t.usd)}</span></div>`).join('');
     }
+
+    updateSignalCoach();
   }
 
   // --- Watchlist ---
@@ -759,6 +950,7 @@
 
   // --- Persistence ---
   function applyTogglesToUi() {
+    document.getElementById('togCoach').checked = state.toggles.coach;
     document.getElementById('togHtf').checked = state.toggles.htf;
     document.getElementById('togPdh').checked = state.toggles.pdh;
     document.getElementById('togLiq').checked = state.toggles.liq;
@@ -849,7 +1041,7 @@
       refreshChartData(pane); await fetchPreviousDayLevels(pane);
       if (pane.id === state.activePane) {
         document.getElementById('livePrice').textContent = formatPrice(pane.lastPrice);
-        updateSweepBadge(pane); renderActiveOrderFlow(); updateTradePreview();
+        updateSweepBadge(pane); renderActiveOrderFlow(); updateTradePreview(); updateSignalCoach();
       }
       connectWebSocket(pane); connectPaneAggTrade(pane);
     } catch (err) { console.error(`Failed loading ${pane.symbol} (${state.market}):`, err); }
@@ -870,7 +1062,7 @@
       if (last && last.timestamp === bar.timestamp) pane.bars[pane.bars.length - 1] = bar;
       else { pane.bars.push(bar); if (pane.bars.length > 600) pane.bars.shift(); }
       if (pane.onBar) pane.onBar(bar);
-      if (pane.id === state.activePane) { document.getElementById('livePrice').textContent = formatPrice(bar.close); updateSweepBadge(pane); updateTradePreview(); }
+      if (pane.id === state.activePane) { document.getElementById('livePrice').textContent = formatPrice(bar.close); updateSweepBadge(pane); updateTradePreview(); updateSignalCoach(); }
       evaluateLimitOrders(pane.symbol, bar.close); evaluatePositions(pane.symbol, bar.close); evaluateAlerts(pane);
     };
     ws.onclose = () => {
@@ -1032,7 +1224,6 @@
 
   // --- Events ---
   function bindEvents() {
-    // Workspace Mode Tabs + Ctrl+1/2/3 Hotkeys
     document.querySelectorAll('.ws-tab').forEach((btn) => btn.onclick = () => setWorkspaceMode(btn.dataset.mode));
     window.addEventListener('keydown', (e) => {
       if (e.ctrlKey && e.key === '1') { e.preventDefault(); setWorkspaceMode('scanner'); }
@@ -1048,7 +1239,6 @@
     };
     document.getElementById('toggleFpBtn').onclick = () => { document.getElementById('footprintDock').classList.toggle('hidden'); state.panes.forEach((p) => p.chart && p.chart.resize()); };
 
-    // Bottom Dock Tabs, CSV Export & Collapse
     document.querySelectorAll('.bn-dock-tab').forEach((tab) => {
       tab.onclick = () => {
         document.querySelectorAll('.bn-dock-tab').forEach((t) => t.classList.remove('active'));
@@ -1094,7 +1284,6 @@
     };
     document.getElementById('clearHistoryBtn').onclick = () => { state.history = []; state.orderHistory = []; renderDock(); persistState(); };
 
-    // Select & Double-Click Zoom from Scanner -> Execution
     document.querySelectorAll('.chart-pane').forEach((el) => {
       el.addEventListener('click', () => {
         document.querySelectorAll('.chart-pane').forEach((p) => p.classList.remove('active'));
@@ -1104,7 +1293,7 @@
         document.getElementById('symbolInput').value = pane.symbol;
         document.getElementById('livePrice').textContent = formatPrice(pane.lastPrice);
         document.getElementById('connStatus').className = `status-dot ${pane.flow.online ? 'online' : 'offline'}`;
-        updateSweepBadge(pane); refreshHtfTrends(pane.symbol); renderActiveOrderFlow(); renderWatchlist(); updateTradePreview();
+        updateSweepBadge(pane); refreshHtfTrends(pane.symbol); renderActiveOrderFlow(); renderWatchlist(); updateTradePreview(); updateSignalCoach();
       });
       el.addEventListener('dblclick', () => {
         if (state.mode === 'scanner') setWorkspaceMode('execution');
@@ -1127,14 +1316,15 @@
     };
     document.getElementById('resetCvdBtn').onclick = () => {
       const pane = state.panes[state.activePane];
-      pane.flow.cvd = 0; pane.flow.candleDelta = 0; pane.flow.buyVol = 0; pane.flow.sellVol = 0; pane.flow.cvdSeries = [0]; pane.flow.buckets = {}; pane.flow.tape = [];
+      pane.flow.cvd = 0; pane.flow.candleDelta = 0; pane.flow.buyVol = 0; pane.flow.sellVol = 0; pane.flow.cvdSeries = [0]; pane.flow.buckets = {}; pane.flow.tape = []; pane.flow.lastPocPrice = null;
       renderActiveOrderFlow();
     };
-    document.getElementById('fpClearBtn').onclick = () => { state.panes[state.activePane].flow.buckets = {}; renderActiveOrderFlow(); };
-    document.getElementById('fpTickMode').onchange = (e) => { state.tickMode = e.target.value; state.panes.forEach((p) => p.flow.buckets = {}); renderActiveOrderFlow(); };
+    document.getElementById('fpClearBtn').onclick = () => { state.panes[state.activePane].flow.buckets = {}; state.panes[state.activePane].flow.lastPocPrice = null; renderActiveOrderFlow(); };
+    document.getElementById('fpTickMode').onchange = (e) => { state.tickMode = e.target.value; state.panes.forEach((p) => { p.flow.buckets = {}; p.flow.lastPocPrice = null; }); renderActiveOrderFlow(); };
     document.getElementById('tapeMinUsd').onchange = (e) => { state.tapeMinUsd = Number(e.target.value); renderActiveOrderFlow(); };
 
     const toggleMap = {
+      togCoach: 'coach',
       togHtf: 'htf',
       togPdh: 'pdh',
       togLiq: 'liq',
@@ -1151,6 +1341,7 @@
         if (key === 'htf') refreshHtfTrends(state.panes[state.activePane].symbol);
         if (key === 'pdh' || key === 'liq' || key === 'volProfile' || key === 'tradeLines') state.panes.forEach((p) => { drawKeyLevelOverlays(p); updateSweepBadge(p); });
         renderActiveOrderFlow();
+        updateSignalCoach();
       };
     });
 

@@ -17,7 +17,8 @@
     body.mode-scanner .cvd-pane,
     body.mode-scanner .bn-dock,
     body.mode-scanner .replaybar,
-    body.mode-scanner .drawbar { display: none !important; }
+    body.mode-scanner .drawbar,
+    body.mode-scanner .coach-strip { display: none !important; }
     body.mode-scanner .chart-and-fp { flex: 1; min-height: 0; }
 
     /* Mode 2: Execution (Single Chart + Order Flow + Order Entry) */
@@ -28,6 +29,7 @@
     /* Mode 3: Journal (Full-Screen Positions, Orders, History & Stats) */
     body.mode-journal .drawbar,
     body.mode-journal .htf-strip,
+    body.mode-journal .coach-strip,
     body.mode-journal .chart-and-fp,
     body.mode-journal .cvd-pane,
     body.mode-journal .sidebar,
@@ -35,6 +37,51 @@
     body.mode-journal .bn-dock { flex: 1; height: 100%; border-top: none; }
     body.mode-journal .bn-dock-body { height: auto !important; flex: 1; display: block !important; overflow-y: auto; }
     body.mode-journal #toggleDockBtn { display: none; }
+
+    /* Live Signal Coach / Confluence Strip */
+    .coach-strip {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding: 4px 10px;
+      background: #0a101d;
+      border-bottom: 1px solid #1e293b;
+      font-size: 11px;
+      min-height: 28px;
+    }
+    .coach-strip.hidden { display: none !important; }
+    .coach-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+    .coach-badge {
+      padding: 2px 7px;
+      border-radius: 3px;
+      font-weight: 800;
+      font-size: 10px;
+      letter-spacing: 0.4px;
+      white-space: nowrap;
+    }
+    .coach-badge.long { background: rgba(0, 230, 118, 0.18); color: #00e676; border: 1px solid rgba(0, 230, 118, 0.5); }
+    .coach-badge.short { background: rgba(255, 82, 82, 0.18); color: #ff5252; border: 1px solid rgba(255, 82, 82, 0.5); }
+    .coach-badge.trap { background: rgba(250, 204, 21, 0.18); color: #facc15; border: 1px solid rgba(250, 204, 21, 0.5); }
+    .coach-badge.chop { background: rgba(148, 163, 184, 0.18); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.4); }
+    .coach-badge.neutral { background: rgba(56, 189, 248, 0.12); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); }
+    .coach-score { font-weight: 700; color: #e2e8f0; white-space: nowrap; }
+    .coach-action { color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .coach-action strong { color: #f8fafc; }
+    .coach-pills { display: flex; gap: 4px; flex-shrink: 0; }
+    .c-pill {
+      padding: 1px 5px;
+      border-radius: 3px;
+      font-size: 9.5px;
+      font-weight: 700;
+      background: #121a2b;
+      color: #64748b;
+      border: 1px solid #1e293b;
+      white-space: nowrap;
+    }
+    .c-pill.bull { color: #00e676; border-color: rgba(0, 230, 118, 0.4); background: rgba(0, 230, 118, 0.1); }
+    .c-pill.bear { color: #ff5252; border-color: rgba(255, 82, 82, 0.4); background: rgba(255, 82, 82, 0.1); }
+    .c-pill.warn { color: #facc15; border-color: rgba(250, 204, 21, 0.4); background: rgba(250, 204, 21, 0.1); }
 
     /* Wider, uncongested right sidebar */
     .sidebar { width: 320px !important; min-width: 320px !important; }
@@ -179,6 +226,23 @@
           <span id="pdlPill" class="level-pill pdl">PDL: --</span>
           <span id="sweepBadge" class="sweep-pill hidden">--</span>
           <span id="htfBiasNote" class="htf-note">Checking trend alignment...</span>
+        </div>
+
+        <!-- Live Signal Coach / Confluence Engine Strip -->
+        <div class="coach-strip" id="coachStrip">
+          <div class="coach-left">
+            <span id="coachBadge" class="coach-badge neutral">ANALYZING</span>
+            <span id="coachScore" class="coach-score">0 / 100</span>
+            <span id="coachAction" class="coach-action">Waiting for live bars &amp; order flow...</span>
+          </div>
+          <div class="coach-pills" id="coachPills">
+            <span class="c-pill" id="cp-htf">HTF</span>
+            <span class="c-pill" id="cp-pdh">PDH</span>
+            <span class="c-pill" id="cp-poc">POC</span>
+            <span class="c-pill" id="cp-cvd">CVD</span>
+            <span class="c-pill" id="cp-tape">TAPE</span>
+            <span class="c-pill" id="cp-rng">RNG</span>
+          </div>
         </div>
 
         <div class="chart-and-fp">
@@ -503,6 +567,7 @@
         <section id="tab-tools" class="tab-panel">
           <div class="panel-heading" style="margin-top:0;">Order-Flow Toggles</div>
           <div class="toggles-group">
+            <label class="toggle-row"><input type="checkbox" id="togCoach" checked /> <span>Live Signal Coach (Confluence)</span></label>
             <label class="toggle-row"><input type="checkbox" id="togHtf" checked /> <span>HTF Trend Strip (15m/1h/4h)</span></label>
             <label class="toggle-row"><input type="checkbox" id="togPdh" checked /> <span>PDH / PDL Key Levels</span></label>
             <label class="toggle-row"><input type="checkbox" id="togLiq" checked /> <span>Auto Liquidity Lines (BSL/SSL)</span></label>
@@ -546,6 +611,12 @@
 
         <section id="tab-guide" class="tab-panel">
           <div class="guide-card">
+            <div class="guide-title">Live Signal Coach (Confluence)</div>
+            <p>Combines <strong>HTF Trend</strong>, <strong>PDH/PDL</strong>, <strong>Footprint POC &amp; sPOC</strong>, <strong>CVD/Delta</strong>, <strong>Whale Tape</strong> (last 2 min), and a <strong>Sideways/Chop Filter</strong> into a -100 to +100 score.</p>
+            <p><strong>NO TRADE · CHOP:</strong> Range is tight or EMA is flat — stay out.</p>
+            <p><strong>WAIT · TRAP:</strong> Heavy effort with zero price progress (ABS↑/↓ or whale absorption).</p>
+          </div>
+          <div class="guide-card">
             <div class="guide-title">Workspace Shortcuts</div>
             <p><strong>Ctrl+1:</strong> Scanner (4-chart grid, full screen)</p>
             <p><strong>Ctrl+2:</strong> Execution (1 chart + Order Flow + Trade)</p>
@@ -558,11 +629,6 @@
           <div class="guide-card">
             <div class="guide-title">L / S Position Boxes</div>
             <p>Click <strong>L</strong> (Long) or <strong>S</strong> (Short) on the left bar, then click 3 times: <strong>Entry → SL → TP</strong>. Shows live R:R ratio and % move.</p>
-          </div>
-          <div class="guide-card">
-            <div class="guide-title">BSL / SSL Liquidity Lines</div>
-            <p><strong>What:</strong> Orange/blue dotted lines auto-drawn on recent swing highs (Buy-Side) and lows (Sell-Side).</p>
-            <p><strong>Why:</strong> Stop-losses cluster beyond them. Watch for sweeps + ABS↑/ABS↓ reversals.</p>
           </div>
         </section>
       </aside>
